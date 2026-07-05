@@ -28,6 +28,8 @@ REPO_ROOT = Path(os.environ.get("GITHUB_WORKSPACE") or ".").resolve()
 REFRESH_ALWAYS = [
     ("CLAUDE.md", "CLAUDE.md"),
     ("claude-settings.json", ".claude/settings.json"),
+    ("validate_wiki.py", ".claude/validate_wiki.py"),
+    ("wiki_format_hook.py", ".claude/wiki_format_hook.py"),
 ]
 
 COPY_IF_MISSING = [

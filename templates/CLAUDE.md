@@ -104,7 +104,7 @@ Two policies.
 
 Threshold evaluation has two paths. **Ingest** counts distinct mentions inside `state/new_files.txt` and creates pages when the threshold is met in this batch. **Lint** counts wiki page mentions across the whole wiki and back-fills stubs when the threshold is met by the existing wiki. There is no persistent across-batch counter — quiet entities only surface through cross-references over time, which is intentional.
 
-**Recurring entities have a portrait + log layout (see ADR 0005).** Rows below marked **(R)** are recurring entities. Each one is two artifacts: a lint-owned **portrait** at the listed path, plus monthly **log files** at `wiki/logs/<type>/<slug>/<YYYY-MM>.md` written by ingest. The canonical wikilink `[[<type>/<slug>]]` always resolves to the portrait. Empty months have no log file (absence is signal). Non-recurring rows (decisions, incidents, releases, source digests, lint reports, single-file pages) are single-file as before.
+**Recurring entities have a portrait + log layout (see ADR 0005).** Rows below marked **(R)** are recurring entities. Each one is two artifacts: an ingest-maintained **portrait** at the listed path (lint touches only the open-action-items section and the `active → dormant` flag), plus monthly **log files** at `wiki/logs/<type>/<slug>/<YYYY-MM>.md` written by ingest. The canonical wikilink `[[<type>/<slug>]]` always resolves to the portrait. Empty months have no log file (absence is signal). Non-recurring rows (decisions, incidents, releases, source digests, lint reports, single-file pages) are single-file as before. **Tickets are recurring but do NOT use the portrait + log split** — they use a lighter lifecycle layout (see "Ticket pages" below).
 
 | Path | One page per | Threshold | Example |
 |------|-------------|-----------|---------|
@@ -116,7 +116,7 @@ Threshold evaluation has two paths. **Ingest** counts distinct mentions inside `
 | `wiki/incidents/YYYY-MM-DD-<slug>.md` | Operational incident with impact (outage, spike, failure, rollback, P0/P1) | impact language present | `wiki/incidents/2026-03-15-db-pressure-spike.md` |
 | `wiki/services/<name>.md` | **(R)** Internal service or repo | ≥ 3 distinct mentions | `wiki/services/mcd-services.md` |
 | `wiki/vendors/<name>.md` | **(R)** External vendor / SaaS dependency | ≥ 2 distinct mentions | `wiki/vendors/forter.md` |
-| `wiki/tickets/<TICKET-ID>.md` | **(R)** Epic-level ticket (only for tickets that recur, not every ID) | ≥ 3 distinct dated mentions | `wiki/tickets/MWMOP-4749.md` |
+| `wiki/tickets/<TICKET-ID>.md` | Epic-level ticket (only for tickets that recur, not every ID) — lifecycle layout, not a portrait; see "Ticket pages" | ≥ 3 distinct dated mentions | `wiki/tickets/MWMOP-4749.md` |
 | `wiki/releases/YYYY-MM.md` | Calendar month of release / build activity | always when any build / deploy event exists | `wiki/releases/2026-05.md` |
 | `wiki/campaigns/<kebab-case>.md` | **(R)** Marketing / product campaign with dates | ≥ 3 distinct mentions | `wiki/campaigns/chiikawa.md` |
 | `wiki/teams/<team>.md` | **(R)** Sub-team derived from channel + project co-membership | ≥ 3 people in same channel + project | `wiki/teams/kakuyasu-cn.md` |
@@ -126,12 +126,15 @@ Threshold evaluation has two paths. **Ingest** counts distinct mentions inside `
 | `wiki/infrastructure.md` | (single) Operational landscape snapshot | always | `wiki/infrastructure.md` |
 | `wiki/faq.md` | (single) Q&A pairs extracted from threads | always | `wiki/faq.md` |
 | `wiki/todos.md` | (single) Open items surfaced by lint | always | `wiki/todos.md` |
+| `wiki/index.md` | (single) Catalog of every page, by category | always | `wiki/index.md` |
+| `wiki/overview.md` | (single) Entry-point orientation for new readers | always | `wiki/overview.md` |
+| `wiki/log.md` | (single) Append-only chronicle of ingests & lints (`type: changelog`) | always | `wiki/log.md` |
 
 ### Frontmatter
 
 Every wiki page starts with YAML frontmatter. Minimum fields per type.
 
-Pages whose entity has a temporal trail (people, channels, projects, topics, services, vendors, tickets, campaigns, teams) carry both `first_seen` and `last_seen`. Ingest updates `last_seen` whenever it appends a dated section. Lint flips `status: active` → `status: dormant` when `last_seen` is older than the page-type's window (see "Lifecycle and dormancy" below). Decisions, incidents, releases, source digests, lint reports, and single-file pages are exempt — they are historical or always-current by nature, and have no `last_seen` field.
+Pages whose entity has a temporal trail (people, channels, projects, topics, services, vendors, campaigns, teams) carry both `first_seen` and `last_seen`. Ingest updates `last_seen` whenever it appends a dated section. Lint flips `status: active` → `status: dormant` when `last_seen` is older than the page-type's window (see "Lifecycle and dormancy" below). Decisions, incidents, releases, source digests, lint reports, and single-file pages are exempt — they are historical or always-current by nature, and have no `last_seen` field.
 
 ```yaml
 # people
@@ -170,6 +173,7 @@ type: decision
 date: 2026-05-11
 status: accepted   # accepted | superseded | reverted
 participants: []
+related_tickets: []         # optional; ticket IDs this decision concerns
 ---
 
 # sources
@@ -215,17 +219,15 @@ first_seen: 2026-05-11
 last_seen: 2026-05-11
 ---
 
-# tickets
+# tickets  (lifecycle layout — not a portrait, no logs, never dormant)
 ---
 type: ticket
 ticket_id: ""               # canonical ID, e.g. "MWMOP-4749"
 title: ""
-status: open                # open | in-progress | resolved | superseded | dormant
+status: open                # open | in-progress | resolved | superseded
 owner: ""
 project: ""                 # related project slug
 related_decisions: []
-first_seen: 2026-05-11
-last_seen: 2026-05-11
 ---
 
 # releases
@@ -260,15 +262,20 @@ last_seen: 2026-05-11
 
 # single-file pages
 ---
-type: glossary              # or "infrastructure", "faq", "todos"
+type: glossary              # or "infrastructure", "faq", "todos", "index", "overview"
 updated: 2026-05-11
+---
+
+# log.md — the append-only ingest/lint chronicle (distinct from per-entity logs)
+---
+type: changelog
 ---
 
 # log file (one per entity per active month, written by ingest)
 ---
 type: log
 entity: dorothy             # slug of the portrait
-entity_type: person         # people | channels | projects | topics | services | vendors | tickets | campaigns | teams
+entity_type: person         # people | channels | projects | topics | services | vendors | campaigns | teams
 month: 2026-05
 ---
 ```
@@ -288,7 +295,7 @@ For every recurring entity (rows marked **(R)** in the page-types table), the wi
 type: person                # or channel, project, topic, service, vendor, ticket, campaign, team
 status: active              # active | dormant
 first_seen: 2026-05-11
-last_seen: 2026-07-22       # computed by lint from the latest log entry
+last_seen: 2026-07-22       # updated by ingest on each run that touches the entity
 …type-specific fields…
 ---
 
@@ -297,8 +304,8 @@ last_seen: 2026-07-22       # computed by lint from the latest log entry
 Backend developer at theplant. One-sentence identity statement.
 
 ## Role and areas
-[Rolling synthesis from the last 3–6 monthly summaries. Rewritten by lint
- whenever a new monthly summary is added; left alone on mid-month lints.]
+[Rolling synthesis from the last 3–6 monthly summaries. Rewritten by **ingest**
+ whenever it adds a new monthly summary; left alone otherwise.]
 
 ## Collaborators
 [Top N people, inferred from co-mention frequency in the recent monthly
@@ -310,8 +317,8 @@ Backend developer at theplant. One-sentence identity statement.
 ## Monthly chronicle
 
 ### 2026-07
-[One paragraph synthesising July's log file. Written once on the first
- lint of August. Frozen — never rewritten.]
+[One paragraph synthesising July's log file. Written once by **ingest** on the
+ first ingest of August. Frozen — never rewritten.]
 
 ### 2026-06
 [Frozen June summary.]
@@ -325,6 +332,8 @@ Backend developer at theplant. One-sentence identity statement.
 - [[logs/people/dorothy/2026-06]]
 - [[logs/people/dorothy/2026-05]]
 ```
+
+**Every recurring portrait always has exactly these five `##` sections, in this order:** `Role and areas`, `Collaborators`, `Open action items (from [[todos]])`, `Monthly chronicle`, `Recent activity log`. A freshly-created stub uses the same five with `_None yet._` placeholders (see the lint stub format). `## Mentions` and `## Key people` are NOT used — collaborators always go under `## Collaborators`.
 
 **Activity log files** at `wiki/logs/<type>/<slug>/<YYYY-MM>.md` — ingest-owned, append-only, one file per calendar month. Structure:
 
@@ -340,18 +349,29 @@ month: 2026-07
 
 ## 2026-07-03
 
-[Dated section content as before, with [source](../../../sources/2026-07-03-slack.md#msg-1432) citations.]
+[Dated section content as before, with [source](../../../sources/2026-07-03-slack.md#msg-1432-mcd-jma-qa) citations.]
 
 ## 2026-07-05
 
 …
 ```
 
-Empty months are simply absent — no file is created for a month where the entity had no activity. The portrait's "Recent activity log" list is regenerated by lint each pass and points only at log files that actually exist.
+Empty months are simply absent — no file is created for a month where the entity had no activity. The portrait's "Recent activity log" list is maintained by **ingest** (per ADR 0005) and points only at log files that actually exist.
+
+### Ticket pages
+
+A ticket is a bounded work item (created → worked → resolved), not an entity with recurring monthly activity, so it does **not** use the portrait + log split, and there is no `wiki/logs/tickets/` subtree. A ticket page is a single file:
+
+- Frontmatter (see "tickets" above).
+- A one-line summary paragraph.
+- `## Lifecycle` — dated status transitions as bullets, oldest first: `- **YYYY-MM-DD** — <what changed>. [source](../sources/YYYY-MM-DD-slack.md#msg-HHMM-<channel-slug>)`. Ingest appends here on each dated mention (no separate log file).
+- `## See also` — wikilinks to related people, projects, decisions, incidents.
+
+Tickets do not carry `first_seen`/`last_seen` and never go dormant.
 
 ### Lifecycle and dormancy
 
-Portraits whose entity has a temporal trail carry `last_seen` in frontmatter. Ingest updates `last_seen` to today on every run that appends to the entity's log file, flips `status: active` on a returning entity, and flips `status: dormant` when (while doing maintenance) it observes that the windowed `today - last_seen` has elapsed without activity. Both directions of the status flip live in ingest. Lint reads each portrait's `status` and, if it differs from where the entry lives in `index.md`, moves the entry — active entries belong in their category section, dormant entries belong under the single trailing `## Dormant` section. Lint never modifies the portrait body or its `status` frontmatter.
+Portraits whose entity has a temporal trail carry `last_seen` in frontmatter. Ingest updates `last_seen` to today on every run that appends to the entity's log file and flips `status: dormant → active` on a returning entity. **Lint owns the `active → dormant` flip**: it runs weekly, scans every portrait, and sets `status: dormant` when the windowed `today - last_seen` has elapsed without activity — ingest cannot do this because it only ever touches entities that just had activity. Lint also moves the entry in `index.md` between its category section and the single trailing `## Dormant` section to mirror `status`. Apart from writing the `active → dormant` flag and the `## Open action items` section, lint never modifies a portrait. See ADR 0002 and ADR 0005.
 
 Per-type windows:
 
@@ -364,10 +384,11 @@ Per-type windows:
 | teams | 180 days | tied to project lifecycle |
 | services | 365 days | infra rarely sees daily chatter |
 | vendors | 365 days | same as services |
-| tickets | 60 days | short — closed tickets shouldn't squat |
 | campaigns | 60 days | most campaigns are time-bounded |
 
-Decisions, incidents, releases, source digests, and lint reports have no `last_seen` field and never go dormant — they are historical by nature. Single-file pages (`glossary.md`, `infrastructure.md`, `faq.md`, `todos.md`) are always-current views and never go dormant.
+(Tickets are not on this table — they use the lifecycle layout and never go dormant.)
+
+Decisions, incidents, releases, source digests, and lint reports have no `last_seen` field and never go dormant — they are historical by nature. Single-file pages (`glossary.md`, `infrastructure.md`, `faq.md`, `todos.md`, `index.md`, `overview.md`, `log.md`) are always-current views and never go dormant.
 
 ### Ingest workflow
 
@@ -419,7 +440,7 @@ Trigger: the Action sets `state/new_files.txt` to the list of raw files written 
    - **Releases**: append a line to `wiki/releases/<current-month>.md` (create the file if missing).
    - **Single-file pages** (`glossary.md`, `infrastructure.md`, `faq.md`): append; never section-replace.
 
-6. **Write per-source-day digests.** For each distinct *source day* covered by the raw files in this batch, write or append to `wiki/sources/<source-day>-slack.md`. A batch that touches three source days writes (or appends to) three digests — not one batch digest. Each digest lists: channels touched on that source day, message counts, key events from that day, new entities created on that day, decisions recorded on that day, and which `⚠️ Unverified` markers / todos got resolved by content from that day. Anchor each rendered message with `<a id="msg-HHMM"></a>`; HHMM is unique within a single-day digest. If a digest already exists for that source day (from an earlier batch), append a new `## Batch from <ingest-date>` subsection rather than overwriting. Legacy `-slack-b`, `-slack-c` suffixed digests in `wiki/sources/` are frozen artifacts — never modify them.
+6. **Write per-source-day digests.** For each distinct *source day* covered by the raw files in this batch, write or append to `wiki/sources/<source-day>-slack.md`. A batch that touches three source days writes (or appends to) three digests — not one batch digest. Each digest lists: channels touched on that source day, message counts, key events from that day, new entities created on that day, decisions recorded on that day, and which `⚠️ Unverified` markers / todos got resolved by content from that day. Anchor each rendered message with `<a id="msg-HHMM-<channel-slug>"></a>` where `<channel-slug>` is the message's channel directory name — e.g. `<a id="msg-1500-kakuyasu-cn"></a>`; append `-2`, `-3`, … for a second/third message from the same channel at the same minute. (HHMM alone is NOT unique within a day: multiple channels routinely post at the same minute.) If a digest already exists for that source day (from an earlier batch), append a new `## Batch from <ingest-date>` subsection rather than overwriting.
 
 7. **Update `wiki/index.md`** — add links to any newly created portraits, under the correct category. If you flipped an entity from `dormant` back to `active`, move its entry from `## Dormant` back to its category section.
 
@@ -464,17 +485,19 @@ These are the patterns that flip raw text into wiki entities. Apply them during 
   ```
   Be conservative — only extract Q&A pairs where the answer is clearly correct and reusable; skip discussion threads that don't converge.
 
+- **Non-person authors** — automated Slack authors such as **Jira**, **Slackbot**, **Xcode Cloud**, **GitHub**, and **Prow** are NOT people. Never create a `wiki/people/` page or a `[[people/...]]` link for them; render their name as plain text. Keep this exclusion when auto-linking or attributing messages.
+
 ### Source-page anchor convention
 
-The digest at `wiki/sources/YYYY-MM-DD-slack.md` is single-day by construction (one digest per source day; see ingest step 4). Each rendered message anchors as `<a id="msg-HHMM"></a>` derived from the local-timezone timestamp; HHMM is unique within one day. Pages cite back as `[source](../sources/YYYY-MM-DD-slack.md#msg-HHMM)` where `YYYY-MM-DD` is the **source day of the cited message**, not the ingest date.
+The digest at `wiki/sources/YYYY-MM-DD-slack.md` is single-day by construction (one digest per source day; see ingest step 4). Each rendered message anchors as `<a id="msg-HHMM-<channel-slug>"></a>` where HHMM is the local-timezone timestamp and `<channel-slug>` is the message's channel directory name (a second/third same-channel same-minute message gets `-2`, `-3`). The channel qualifier is required because HHMM is **not** unique within a day across channels. Pages cite back as `[source](../sources/YYYY-MM-DD-slack.md#msg-HHMM-<channel-slug>)` where `YYYY-MM-DD` is the **source day of the cited message**, not the ingest date.
 
-Legacy `-slack-b`, `-slack-c` files predating this rule remain valid link targets but new content does not use that suffix scheme.
+Older `-slack-b`/`-slack-c`/`-slack-d`/`-slack-e` multi-part digests (from before the single-day rule) remain valid, separately-named link targets and use the same `#msg-HHMM-<channel-slug>` anchor scheme.
 
 ### Writing style
 
 - Encyclopedic, neutral, factual. No first person, no LLM hedging (`"As an AI…"`).
 - After every claim cite the source raw file:
-  `[source](../sources/2026-05-11-slack.md#msg-1432)` *(the `msg-1432` anchor is the Slack `ts` truncated to `HHMM`; the digest page anchors to it)*.
+  `[source](../sources/2026-05-11-slack.md#msg-1432-kakuyasu-cn)` *(the anchor is `msg-<HHMM>-<channel-slug>`; the digest page anchors to it)*.
 - Use Obsidian wiki links `[[slack-handle]]` for internal references so the graph view works.
 - YAML frontmatter on every page (see above).
 - When new information contradicts an earlier claim, **do not silently overwrite**. Mark it:
@@ -505,10 +528,10 @@ Note on portraits: lint writes exactly two things on portraits — the `## Open 
    - **Campaigns**: ≥ 3 distinct mentions of a named campaign
    - **Teams**: when ≥ 3 people consistently co-appear in the same channel + project (derive team membership)
 
-   Stub format (portrait shape, no log files yet — those will appear when ingest first touches the entity):
+   Stub format — the unified portrait shape (the same five sections as a mature portrait, with `_None yet._` where there is no data; no log files yet — those appear when ingest first touches the entity):
    ```
    ---
-   type: <topic | person | service | vendor | ticket | incident | campaign | team>
+   type: <topic | person | service | vendor | campaign | team>
    created_by: lint
    status: active
    first_seen: YYYY-MM-DD
@@ -523,10 +546,13 @@ Note on portraits: lint writes exactly two things on portraits — the `## Open 
 
    <Synthesised from referencing wiki pages.>
 
-   ## Mentions
+   ## Collaborators
 
-   - [[page1]] — what was said
-   - [[page2]] — what was said
+   <People inferred from the referencing wiki pages, else `_None yet._`.>
+
+   ## Open action items (from [[todos]])
+
+   _None yet._
 
    ## Monthly chronicle
 
@@ -539,7 +565,7 @@ Note on portraits: lint writes exactly two things on portraits — the `## Open 
    _Stub created by lint based on existing wiki references. Future ingests will expand this portrait as new Slack messages provide more detail._
    ```
 
-   `first_seen` = today, `last_seen` = the most recent dated reference found in the existing wiki (or today if none), `status: active`. Ingest takes over as the portrait's sole writer from the first time it touches the entity after stub creation.
+   `first_seen` = today, `last_seen` = the most recent dated reference found in the existing wiki (or today if none), `status: active`. Ingest takes over as the portrait's sole writer from the first time it touches the entity after stub creation. **Tickets and incidents are not portraits** — a ticket stub uses the lifecycle layout (see "Ticket pages"); an incident stub is a dated incident page.
 
 3. **Apply the dormancy rule (`active → dormant` only).** Scan every recurring-entity portrait. For each one with `status: active` whose `today - last_seen` exceeds the page-type window listed in "Lifecycle and dormancy":
    - Set `status: dormant` in the portrait's frontmatter. This is the only portrait field lint is allowed to write.
@@ -583,3 +609,4 @@ Bounds: never touch `raw/`. Never delete content from existing pages; mark `stat
 - Never include API keys, tokens, or full email addresses found in messages. Redact: `<email redacted>`, `<token redacted>`.
 - Treat customer names and PII according to the `wiki.focus` policy in `slackwiki.config.yml` (if any).
 - Keep file and directory names lowercase ASCII, kebab-case. No spaces, no unicode.
+- A deterministic format validator (`.claude/validate_wiki.py`) runs as a **PostToolUse hook** on every wiki edit and as a **Stop** backstop. It never rewrites files — if it reports a violation, fix the page yourself before continuing. It enforces the rules in this document: per-type frontmatter, lowercase-kebab wikilinks, the five-section portrait layout (and the ticket lifecycle layout), and the `#msg-HHMM-<channel-slug>` anchor/citation scheme.

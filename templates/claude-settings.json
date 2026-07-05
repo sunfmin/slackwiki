@@ -19,5 +19,22 @@
       "Bash(git update-ref:*)",
       "Bash(git reflog expire:*)"
     ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/wiki_format_hook.py" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/wiki_format_hook.py" }
+        ]
+      }
+    ]
   }
 }
