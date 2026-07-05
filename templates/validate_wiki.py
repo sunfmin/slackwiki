@@ -119,12 +119,15 @@ CANON_ANCHOR = re.compile(r"^msg-\d{4}-[a-z0-9-]+?(?:-\d+)?$")
 
 # A [source](...) citation.
 SOURCE_CITE = re.compile(r"\[source\]\(([^)]+)\)")
-# Canonical citation target: (../)+sources/YYYY-MM-DD-slack[-x].md#msg-...
+# Canonical citation target: (../)*sources/YYYY-MM-DD-slack[-x].md#msg-...
+# Top-level pages (faq.md, glossary.md, …) correctly use `sources/…` with no `../`;
+# nested pages use `../` … `../../../`. Link resolution is checked in --links.
 CANON_CITE = re.compile(
-    r"^(?:\.\./)+sources/(\d{4}-\d{2}-\d{2}-slack(?:-[a-z])?)\.md#(msg-\d{4}-[a-z0-9-]+?(?:-\d+)?)$"
+    r"^(?:\.\./)*sources/(\d{4}-\d{2}-\d{2}-slack(?:-[a-z])?)\.md#(msg-\d{4}-[a-z0-9-]+?(?:-\d+)?)$"
 )
-# Wikilink-style citation to a source (a violation: must use [source](...)).
-SOURCE_WIKILINK = re.compile(r"\[\[sources/[^\]]+\]\]")
+# A wikilink-style citation *with an anchor* is the violation (Obsidian can't
+# anchor-link a wikilink). A bare `[[sources/X]]` "see this digest" link is fine.
+SOURCE_WIKILINK = re.compile(r"\[\[sources/[^\]]*#[^\]]+\]\]")
 
 KEBAB = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
@@ -384,7 +387,11 @@ def check_links(ctx: Ctx):
         text = path.read_text(encoding="utf-8")
         for target in WIKILINK.findall(text):
             tt = target.split("/")
-            if tt and tt[0] == "sources":
+            # sources/ links and tickets/ auto-links are allowed to be broken:
+            # ingest auto-links every ticket ID even below the page-creation
+            # threshold (see CLAUDE.md entity-detection); Obsidian shows those as
+            # orphan signals by design.
+            if tt and tt[0] in ("sources", "tickets"):
                 continue
             if not resolve_wikilink(target, ctx):
                 broken.append(f"{rel(path, ctx)}: broken wikilink `[[{target}]]`")
