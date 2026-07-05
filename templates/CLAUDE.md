@@ -430,6 +430,7 @@ Trigger: the Action sets `state/new_files.txt` to the list of raw files written 
       - Read the log file for that month.
       - Synthesise one paragraph (~80–120 words) capturing key events, decisions, collaborators, themes. Cite specific dated sections back through `[source](../logs/<type>/<slug>/<YYYY-MM>.md#<date>)` for the most important claims.
       - Insert as `### <YYYY-MM>` at the top of `## Monthly chronicle` (newest first). **Frozen on insertion — never rewrite a `### <YYYY-MM>` you wrote in a previous run.**
+      - **Stub empty months.** If the month's log has no substantive content, insert a one-line stub — `_No substantive activity captured this month._` — as the `### <YYYY-MM>` body instead of a synthesised paragraph. Never leave the entry blank.
 
    d. **Identity zone refresh — only if step 4c added at least one new summary.** Read the 3–6 most-recent `### <YYYY-MM>` entries from the Monthly chronicle and rewrite `## Role and areas` and `## Collaborators` from them. If no new summary was added on this run, leave the identity zone alone — the input did not change.
 
@@ -566,6 +567,10 @@ Note on portraits: lint writes exactly two things on portraits — the `## Open 
    ```
 
    `first_seen` = today, `last_seen` = the most recent dated reference found in the existing wiki (or today if none), `status: active`. Ingest takes over as the portrait's sole writer from the first time it touches the entity after stub creation. **Tickets and incidents are not portraits** — a ticket stub uses the lifecycle layout (see "Ticket pages"); an incident stub is a dated incident page.
+
+2b. **Stub empty / missing summaries (weekday-only for days).**
+   - **Monthly chronicle:** for any portrait whose `## Monthly chronicle` lacks a `### <YYYY-MM>` for a month that has a log file, back-fill it — synthesise from the log, or write the one-line stub `_No substantive activity captured this month._` if the log has no substantive content.
+   - **Daily digests:** every **weekday** (Mon–Fri) source day within the ingested date range must have a `wiki/sources/<YYYY-MM-DD>-slack.md` digest. If a weekday digest is missing, create a stub digest whose body is `_No Slack activity captured this weekday._`. **Never stub weekend days (Sat/Sun)** — their absence is expected, not a gap.
 
 3. **Apply the dormancy rule (`active → dormant` only).** Scan every recurring-entity portrait. For each one with `status: active` whose `today - last_seen` exceeds the page-type window listed in "Lifecycle and dormancy":
    - Set `status: dormant` in the portrait's frontmatter. This is the only portrait field lint is allowed to write.
