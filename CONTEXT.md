@@ -23,7 +23,7 @@ An immutable markdown rendering of one channel's Slack messages for one calendar
 The set of raw files (paths listed in `state/new_files.txt`) that one ingest run consumes.
 
 **Digest page**:
-A summary of all activity on one **source day** at `wiki/sources/YYYY-MM-DD-slack.md`. One file per source day, not per ingest run — a batch that touches three source days writes (or appends to) three digests. Wiki pages cite this page (not raw files directly) via `#msg-HHMM` anchors, which are unique inside one source-day. Legacy `-slack-b`, `-slack-c` suffixed files from before 2026-05-14 are frozen and remain as-is.
+A summary of all activity on one **source day** at `wiki/sources/YYYY-MM-DD-slack.md`. One file per source day, not per ingest run — a batch that touches three source days writes (or appends to) three digests. Wiki pages cite this page (not raw files directly) via `#msg-HHMM-<channel-slug>` anchors (see **Channel-qualified anchor**). Older `-slack-b`/`-slack-c`/`-slack-d`/`-slack-e` multi-part digests (from before the single-day rule) are separately-named but no longer frozen — they use the same anchor scheme after the ADR-0007 retrofit.
 
 **Distinct mention** (ingest-time):
 One Slack thread (parent + replies, treated as one unit) inside the current **Ingest batch** that contains the entity. Five posts by one author in a single thread = 1 distinct mention. Two separate threads on the same day = 2 distinct mentions.
@@ -39,7 +39,7 @@ One existing wiki page (any type) that contains a wikilink to the entity. Counts
 Frontmatter field `last_seen: YYYY-MM-DD` on every **Portrait** whose entity has a temporal trail (people, channels, projects, topics, services, vendors, tickets, campaigns, teams). Updated by ingest on every run that touches the entity, so the portrait reflects daily activity.
 
 **Active / Dormant**:
-The two values of `status` driven by the lifecycle rule. A portrait is **Dormant** when `last_seen` is older than its page-type window. Both directions of the flip are performed by ingest — the `dormant → active` flip when an entity is touched again, and the `active → dormant` flip when ingest notices, while updating maintenance fields, that `last_seen` is past the window. Lint mirrors the resulting `status` into `index.md` (moving the entry between the category section and the `## Dormant` section) but does not change `status` itself. See ADR 0002.
+The two values of `status` driven by the lifecycle rule. A portrait is **Dormant** when `last_seen` is older than its page-type window. **Ingest owns the `dormant → active` flip** (when a quiet entity is touched again). **Lint owns the `active → dormant` flip**: ingest only ever touches entities that just had activity, so it can never observe staleness — lint runs weekly, scans every portrait, and sets `status: dormant` when the window has elapsed. Lint also moves the entry in `index.md` between the category section and the `## Dormant` section to mirror `status`. See ADR 0002 and ADR 0005.
 
 **Internal name**:
 A name belonging to theplant — its people, projects, services, vendors theplant integrates with, or any term with an established team-wide English form (`Kakuyasu`, `JMA`, `Veritrans`). Used verbatim in wiki prose, per Language Policy 2.
@@ -51,10 +51,10 @@ The single canonical page for a recurring entity (person, channel, project, topi
 The append-only history for one entity, stored as monthly markdown files under `wiki/logs/<type>/<slug>/<YYYY-MM>.md`. Ingest-owned. Each file holds the dated sections (`## YYYY-MM-DD`) for that entity in that calendar month. Empty months get no file — absence is signal.
 
 **Monthly summary**:
-A single paragraph in the portrait's **Monthly chronicle** synthesising one calendar month of activity from the log file for that month. Written once on the first lint run of the following month and **frozen** thereafter — never rewritten. The growing list of monthly summaries gives the portrait memory of every month.
+A single paragraph in the portrait's **Monthly chronicle** synthesising one calendar month of activity from the log file for that month. Written once by **ingest** on the first ingest of the following month that touches the entity, and **frozen** thereafter — never rewritten. The growing list of monthly summaries gives the portrait memory of every month.
 
 **Identity zone**:
-The rolling-synthesis top half of the portrait — role, areas, collaborators, recurring patterns. Derived by lint from the most-recent 3–6 monthly summaries (not from raw logs). Rewritten whenever a new monthly summary is added; otherwise left alone.
+The rolling-synthesis top half of the portrait — role, areas, collaborators, recurring patterns. Derived by **ingest** from the most-recent 3–6 monthly summaries (not from raw logs), and rewritten only when ingest adds a new monthly summary; otherwise left alone.
 
 **Monthly chronicle**:
 The portrait section that holds frozen **Monthly summary** entries, newest first. Grows by one paragraph per active month.
@@ -63,12 +63,20 @@ The portrait section that holds frozen **Monthly summary** entries, newest first
 The append-only set of **Log files** under `wiki/logs/`, plus decision pages, incident pages, release pages, source digests, and lint reports. Nothing here is ever pruned or rewritten. (Log files may eventually roll off into `wiki/logs/<type>/<slug>/archive/` after a long retention window, but the monthly summaries on the portrait preserve readable history regardless.)
 
 **View layer**:
-The current-state outputs computed by lint over the history substrate: every **Portrait** (identity zone + monthly chronicle), `index.md` with its active vs dormant split, `todos.md`, the per-person open-action-items rollup, `glossary.md`, and the dormant frontmatter flags. Portraits are written by lint; the monthly chronicle section grows monotonically (frozen entries), the identity zone is rewritten when a new month lands.
+The current-state outputs recomputed each run over the history substrate. **Ingest** maintains every **Portrait** (identity zone + monthly chronicle + recent-activity list): the chronicle grows monotonically (frozen entries) and the identity zone is rewritten when a new month lands. **Lint** recomputes the wiki-wide views: `index.md` with its active-vs-dormant split, `todos.md`, the per-person open-action-items rollup (also mirrored onto portraits), `glossary.md`, and the `active → dormant` frontmatter flags.
+
+**Channel-qualified anchor**:
+The `#msg-HHMM-<channel-slug>` id on a rendered message in a **Digest page** (a second/third same-channel same-minute message gets `-2`, `-3`). `<channel-slug>` is the message's channel directory name. Bare `#msg-HHMM` is not unique within a source day — multiple channels post in the same minute — so the channel qualifier is mandatory. Citations use the identical fragment. See ADR 0007.
+_Avoid_: bare `#msg-HHMM`; ad-hoc two-letter channel codes (`-mj`, `-kn`).
+
+**Ticket page**:
+The single-file page for an epic-level ticket at `wiki/tickets/<TICKET-ID>.md`. Unlike a **Portrait**, a ticket is a bounded work item (created → worked → resolved), so it uses a lifecycle layout — frontmatter, a summary line, a `## Lifecycle` list of dated status transitions, and `## See also` — with no monthly logs and no dormancy. See ADR 0008.
+_Avoid_: calling a ticket a portrait; expecting a `wiki/logs/tickets/` subtree (there is none).
 
 ## Relationships
 
-- An **Ingest batch** writes: one **Digest page** per source day touched, appended dated sections to the corresponding **Log files**, and full updates to each touched **Portrait** (maintenance + any missing monthly summaries + identity zone refresh when a new summary lands + migration if the entity is still in legacy single-file form). Both `active → dormant` and `dormant → active` flips happen in ingest.
-- Lint never writes portrait bodies. Lint touches: `index.md` (move entries between category sections and `## Dormant` to reflect each portrait's current `status`), `todos.md`, `glossary.md`, lint reports, and mechanical fixes on non-portrait pages.
+- An **Ingest batch** writes: one **Digest page** per source day touched, appended dated sections to the corresponding **Log files**, and full updates to each touched **Portrait** (maintenance + any missing monthly summaries + identity zone refresh when a new summary lands + migration if the entity is still in legacy single-file form). Ingest owns the `dormant → active` flip; the `active → dormant` flip is lint's (see **Active / Dormant**).
+- Lint writes exactly two things on a portrait — the `## Open action items (from [[todos]])` section and the `status: dormant` flag — and nothing else on it. Beyond that, lint touches only wiki-wide artifacts: `index.md` (moving entries between category sections and `## Dormant` to reflect each portrait's `status`), `todos.md`, `glossary.md`, lint reports, and mechanical fixes on non-portrait pages.
 - A **Distinct mention** is counted within a single **Ingest batch**; it does not accumulate across batches.
 - A **Wiki page mention** is counted across the whole wiki at lint time.
 - Page-creation thresholds have **two evaluation paths**: ingest uses distinct mentions inside this batch, lint uses wiki page mentions across the wiki. See ADR 0001.
