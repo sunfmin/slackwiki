@@ -8,6 +8,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -201,71 +202,152 @@ def _strip_code_fences(msg: str) -> str:
     return "\n".join(lines).strip()
 
 
-def commit_via_claude(label: str) -> bool:
-    """Have Claude write the commit message and run `git commit`. Returns True
-    on success (HEAD moved), False if Claude didn't commit. Push is handled
-    by Python afterwards — claude-settings.json does NOT allow git push.
+def generate_commit_message_via_claude(label: str) -> str | None:
+    """Ask Claude to WRITE (not run) a commit message for the staged diff.
+
+    Claude inspects the staged changes with read-only git and returns the
+    message as its final text; Python performs the actual `git commit` (see
+    `write_commit`). This split is deliberate: `git commit` needs a
+    `permissions.allow` grant, but Claude Code gates `permissions.allow` behind
+    workspace trust and a fresh CI checkout under headless `claude --print` is
+    never trusted (the trust dialog is skipped, not auto-accepted). The old
+    "let Claude run git commit" design therefore always failed in the Action —
+    Claude burned minutes flailing against a denied `git commit` before Python
+    fell back to a bare diff-stat message. Read-only git (`git diff`, `git log`)
+    is auto-allowed even untrusted, so message *generation* works fine; only the
+    commit itself must move to Python.
+
+    Returns the message, or None if Claude produced nothing usable (caller then
+    falls back to `_fallback_commit_message`).
     """
-    head_before = _git_head()
     today = date.today().isoformat()
 
     prompt = (
-        f"You're finalising a slackwiki `{label}` run on {today}. The repo has "
-        f"staged changes ready to commit. Your job: write a good commit message "
-        f"for them, then run `git commit`. Python will run `git push` after you "
-        f"return; you must NOT push.\n\n"
-        f"Steps:\n"
-        f"1. Run `git diff --cached --stat` to see what changed.\n"
-        f"2. Run `git diff --cached | head -400` to skim representative content.\n"
-        f"3. Compose the commit message:\n"
+        f"Write a git commit message for a slackwiki `{label}` run on {today}. "
+        f"The repo has staged changes ready to commit. Inspect them with "
+        f"READ-ONLY git only:\n"
+        f"1. `git diff --cached --stat` to see what changed.\n"
+        f"2. `git diff --cached | head -400` to skim representative content.\n"
+        f"3. `git log --oneline -5` to match the existing message style.\n\n"
+        f"Then compose the message:\n"
         f"   - Title: `{label}: {today} — <specific imperative summary>`, "
         f"no more than 72 chars. Mention concrete counts or notable named "
         f"entities (e.g. `+4 channels, +22 people, +2 incidents`, "
         f"`resolve 3 todos, add Forter vendor page`).\n"
-        f"   - Body: 1-3 short paragraphs covering: counts of entities of each "
-        f"kind created or updated; specific named entities; which todos got "
-        f"resolved; which `⚠️ Unverified` markers were added or cleared; "
-        f"anything unusual.\n"
-        f"4. Commit with `git commit -m \"<title>\" -m \"<body>\"` (or repeated "
-        f"`-m` for multiple body paragraphs, or `-F -` with a HEREDOC). "
-        f"DO NOT wrap the body in markdown ``` code fences — the message goes "
-        f"straight into git history, not into a markdown doc.\n"
-        f"5. Print one final line: `DONE: <one-line summary>`.\n\n"
-        f"Forbidden:\n"
-        f"- `git push` (any form) — Python will push.\n"
-        f"- `git reset`, `git rebase`, `git commit --amend`, `git filter-branch`, "
-        f"`git reflog expire`.\n"
-        f"- Modifying tracked files (the staged diff is already correct).\n"
-        f"- `INGEST OK` / `LINT OK` / self-references in the commit body.\n"
+        f"   - Then a blank line, then 1-3 short body paragraphs covering: counts "
+        f"of entities of each kind created or updated; specific named entities; "
+        f"which todos got resolved; which `⚠️ Unverified` markers were added or "
+        f"cleared; anything unusual.\n\n"
+        f"Output contract — read carefully:\n"
+        f"   - Your ENTIRE final response must be the raw commit message and "
+        f"nothing else: no preamble, no explanation, no ``` code fences.\n"
+        f"   - Do NOT run `git commit`, `git add`, `git stash`, `git push`, or "
+        f"any other mutating command, and do NOT write or edit any file. Python "
+        f"performs the commit from the message you return.\n"
+        f"   - Do NOT include `INGEST OK` / `LINT OK` or any self-reference.\n"
     )
 
-    print("[commit_and_push] invoking claude to write message + run git commit")
-    proc = subprocess.Popen(
-        [
-            "claude",
-            "--model", MODEL,
-            "--print",
-            "--verbose",
-            "--output-format", "stream-json",
-            "--permission-mode", "acceptEdits",
-            prompt,
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        cwd=REPO_ROOT,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        format_claude_stream.format_line(line)
-    proc.wait()
+    print("[commit_and_push] invoking claude to generate the commit message")
+    try:
+        proc = subprocess.run(
+            [
+                "claude",
+                "--model", MODEL,
+                "--print",
+                "--output-format", "json",
+                "--permission-mode", "acceptEdits",
+                prompt,
+            ],
+            stdin=subprocess.DEVNULL,   # `claude --print` otherwise waits on stdin
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=CLAUDE_COMMIT_MSG_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"[commit_and_push] claude timed out after "
+            f"{CLAUDE_COMMIT_MSG_TIMEOUT_SEC}s generating the commit message",
+            file=sys.stderr,
+        )
+        return None
 
+    if proc.returncode != 0:
+        print(
+            f"[commit_and_push] claude exited {proc.returncode} generating the "
+            f"commit message:\n{proc.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return None
+
+    try:
+        payload = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        preview = proc.stdout.strip()[:300]
+        print(
+            f"[commit_and_push] could not parse claude JSON output; got:\n{preview}",
+            file=sys.stderr,
+        )
+        return None
+
+    # `--output-format json` emits a JSON array of events; the assistant's answer
+    # is in the final `result` event. (Tolerate a bare result object too.)
+    events = payload if isinstance(payload, list) else [payload]
+    result_ev = next(
+        (e for e in reversed(events)
+         if isinstance(e, dict) and e.get("type") == "result"),
+        None,
+    )
+    if result_ev is None and isinstance(payload, dict) and "result" in payload:
+        result_ev = payload
+    if result_ev is None:
+        print("[commit_and_push] no result event in claude output", file=sys.stderr)
+        return None
+    if result_ev.get("is_error"):
+        print(
+            f"[commit_and_push] claude reported an error: "
+            f"{result_ev.get('result')!r}",
+            file=sys.stderr,
+        )
+        return None
+
+    msg = _strip_code_fences((result_ev.get("result") or "").strip())
+    if not msg:
+        print(
+            "[commit_and_push] claude returned an empty commit message",
+            file=sys.stderr,
+        )
+        return None
+    return msg
+
+
+def write_commit(label: str) -> None:
+    """Commit the staged changes with a Claude-written message.
+
+    Message generation is delegated to Claude; the commit itself is run by
+    Python so it never depends on Claude holding git-commit permission (which is
+    unavailable in headless CI — see `generate_commit_message_via_claude`).
+    Falls back to a diff-stat message if Claude produces nothing usable.
+    """
+    msg = generate_commit_message_via_claude(label)
+    if not msg:
+        print(
+            "[commit_and_push] no usable message from claude; using diff-stat "
+            "fallback",
+            file=sys.stderr,
+        )
+        msg = _fallback_commit_message(label)
+    else:
+        print(f"[commit_and_push] commit message:\n{msg}\n---")
+
+    head_before = _git_head()
+    print("$ git commit -F - (message on stdin)", flush=True)
+    subprocess.run(
+        ["git", "commit", "-F", "-"],
+        cwd=REPO_ROOT, input=msg, text=True, check=True,
+    )
     head_after = _git_head()
-    if head_after == head_before:
-        return False
-    print(f"[commit_and_push] claude committed: {head_before[:8]} -> {head_after[:8]}")
-    return True
+    print(f"[commit_and_push] committed: {head_before[:8]} -> {head_after[:8]}")
 
 
 def _fallback_commit_message(label: str) -> str:
@@ -331,11 +413,9 @@ def main() -> int:
         branch = f"slackwiki/{args.label}-{ts}"
         run("git", "checkout", "-b", branch)
 
-        # Same split as commit mode: Claude runs git commit (with a real
-        # message); Python runs git push and gh pr create. If Claude doesn't
-        # commit, fall back to the diff-stat-enriched fallback message.
-        if not commit_via_claude(args.label):
-            run("git", "commit", "-m", _fallback_commit_message(args.label))
+        # Same split as commit mode: Claude writes the message, Python commits;
+        # then Python runs git push and gh pr create.
+        write_commit(args.label)
 
         # Read the message back from git so PR title + body match the commit.
         msg = _read_head_commit_message()
@@ -380,16 +460,11 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-    # Claude writes the commit message and runs git commit (allowed by
-    # claude-settings.json's Bash(git commit:*) rule). git push is NOT
-    # allowed for Claude — Python handles push so it can react to push
-    # failures and so push is always mechanical (no LLM judgment needed).
-    if not commit_via_claude(args.label):
-        print(
-            "[commit_and_push] claude did not commit; falling back to a plain commit",
-            file=sys.stderr,
-        )
-        run("git", "commit", "-m", _fallback_commit_message(args.label))
+    # Claude writes the commit message; Python runs git commit (Claude can't —
+    # git commit needs a permissions.allow grant that headless CI never trusts).
+    # git push stays in Python too, so it can react to push failures and remain
+    # mechanical (no LLM judgment needed).
+    write_commit(args.label)
 
     # Python pushes. If the push fails (e.g. concurrent writer landed
     # between our pull and our push despite the concurrency group),
